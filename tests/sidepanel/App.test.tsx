@@ -409,6 +409,30 @@ describe("Side Panel", () => {
     expect(screen.getByRole("button", { name: "解除熔断" })).toBeInTheDocument();
   });
 
+  it("explains a page-not-ready pause instead of a missing tab", async () => {
+    installChrome(
+      signedInState({
+        unfollowQueue: {
+          ...createDefaultState().unfollowQueue,
+          status: "paused",
+          pauseReason: "page-not-ready",
+          items: [
+            {
+              userId: "1",
+              handle: "alice",
+              status: "pending",
+              attempts: 0,
+              lastCode: null,
+            },
+          ],
+        },
+      }),
+    );
+    await renderReadyApp();
+    fireEvent.click(screen.getByRole("button", { name: "清理" }));
+    expect(screen.getByText(/资料页加载超时/)).toBeInTheDocument();
+  });
+
   it("requests cooldown dismiss from the cooldown banner", async () => {
     const until = Date.now() + 60 * 60 * 1000;
     installChrome(

@@ -125,6 +125,7 @@ export type QueuePauseReason =
   | "daily-cap"
   | "outside-active-hours"
   | "missing-tab"
+  | "page-not-ready"
   | "auth-required"
   | "account-mismatch"
   | "rate-limited"
@@ -183,6 +184,12 @@ export interface UnfollowQueue {
   cooldownUntil: number | null;
   pauseReason: QueuePauseReason | null;
   consecutiveFailures: number;
+  /**
+   * Consecutive times a tick found the write tab but the profile (or content
+   * script) was not ready. Reset when a command is actually delivered. Used so
+   * a slow load retries instead of pausing, without looping forever.
+   */
+  loadRetries: number;
   /** Account that started the queue; a mismatch must stop write operations. */
   ownerUserId: string | null;
 }

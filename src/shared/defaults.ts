@@ -54,6 +54,7 @@ export function createDefaultQueue(): UnfollowQueue {
     cooldownUntil: null,
     pauseReason: null,
     consecutiveFailures: 0,
+    loadRetries: 0,
     ownerUserId: null,
   };
 }

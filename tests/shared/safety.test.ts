@@ -42,6 +42,7 @@ function queue(overrides: Partial<UnfollowQueue> = {}): UnfollowQueue {
     cooldownUntil: null,
     pauseReason: null,
     consecutiveFailures: 0,
+    loadRetries: 0,
     ownerUserId: "self",
     ...overrides,
   };

@@ -5,8 +5,10 @@ import {
   FAILURE_BREAKER_THRESHOLD,
   isSyncBlockingQueue,
   isUnfollowAlarm,
+  LOAD_RETRY_MS,
   MAX_ATTEMPTS_PER_ITEM,
   MAX_AUDIT_ENTRIES,
+  MAX_LOAD_RETRIES,
   MAX_SELECTED_IDS,
   pauseQueue,
   pauseUnfollowQueue,
@@ -1262,22 +1264,83 @@ describe("runQueueTick", () => {
     expect(chromeMock.alarms.has(UNFOLLOW_ALARM_NAME)).toBe(false);
   });
 
-  it("rolls the attempt back when the content script cannot be reached", async () => {
+  it("rolls the attempt back and retries when the content script cannot be reached", async () => {
     chromeMock.seed(baseState({ unfollowQueue: runningQueue({ nextAt: NOW }) }));
     chromeMock.breakDelivery();
 
     const plan = await runQueueTick(NOW, () => 0, routeOptions);
 
-    expect(plan).toMatchObject({ action: "pause", reason: "missing-tab" });
+    expect(plan).toMatchObject({ action: "wait", nextAt: NOW + LOAD_RETRY_MS });
     expect(chromeMock.persistedQueue()).toMatchObject({
-      status: "paused",
-      pauseReason: "missing-tab",
+      status: "running",
+      pauseReason: null,
+      loadRetries: 1,
       items: [
         { userId: "1", status: "pending", attempts: 0 },
         { userId: "2", status: "pending", attempts: 0 },
       ],
-      nextAt: null,
+      nextAt: NOW + LOAD_RETRY_MS,
     });
+    expect(chromeMock.alarms.get(UNFOLLOW_ALARM_NAME)).toBe(NOW + LOAD_RETRY_MS);
+  });
+
+  it("retries a profile that is still loading instead of pausing as a missing tab", async () => {
+    install(createChromeMock([{ id: 7, url: "https://x.com/home", status: "loading" }]));
+    chromeMock.seed(baseState({ unfollowQueue: runningQueue({ nextAt: NOW }) }));
+
+    const plan = await runQueueTick(NOW, () => 0, { wait: async () => undefined, attempts: 3 });
+
+    expect(plan).toMatchObject({ action: "wait", nextAt: NOW + LOAD_RETRY_MS });
+    expect(chromeMock.persistedQueue()).toMatchObject({
+      status: "running",
+      loadRetries: 1,
+      items: [
+        { userId: "1", status: "pending", attempts: 0 },
+        { userId: "2", status: "pending", attempts: 0 },
+      ],
+    });
+    expect(chromeMock.messages).toEqual([]);
+  });
+
+  it("clears the load-retry streak once a command is actually delivered", async () => {
+    chromeMock.seed(
+      baseState({ unfollowQueue: runningQueue({ nextAt: NOW, loadRetries: 2 }) }),
+    );
+
+    const plan = await runQueueTick(NOW, () => 0, routeOptions);
+
+    expect(plan.action).toBe("execute");
+    expect(chromeMock.persistedQueue()).toMatchObject({
+      status: "running",
+      loadRetries: 0,
+    });
+    expect(chromeMock.persistedQueue().items[0]).toMatchObject({
+      userId: "1",
+      status: "in-flight",
+      attempts: 1,
+    });
+  });
+
+  it("pauses as page-not-ready after repeated load misses", async () => {
+    install(createChromeMock([{ id: 7, url: "https://x.com/home", status: "loading" }]));
+    chromeMock.seed(
+      baseState({
+        unfollowQueue: runningQueue({ nextAt: NOW, loadRetries: MAX_LOAD_RETRIES - 1 }),
+      }),
+    );
+
+    const plan = await runQueueTick(NOW, () => 0, { wait: async () => undefined, attempts: 2 });
+
+    expect(plan).toMatchObject({ action: "pause", reason: "page-not-ready" });
+    expect(chromeMock.persistedQueue()).toMatchObject({
+      status: "paused",
+      pauseReason: "page-not-ready",
+      items: [
+        { userId: "1", status: "pending", attempts: 0 },
+        { userId: "2", status: "pending", attempts: 0 },
+      ],
+    });
+    expect(chromeMock.alarms.has(UNFOLLOW_ALARM_NAME)).toBe(false);
   });
 
   it("honours a persisted schedule after a service-worker restart", async () => {

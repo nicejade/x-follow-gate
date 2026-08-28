@@ -1,7 +1,11 @@
 import {
+  CONTENT_READY_DELAYS_MS,
+  isBlockingXUrl,
   isProfileUrl,
   isXTabUrl,
+  PROFILE_READY_DELAYS_MS,
   profileUrl,
+  resolveDelayLadder,
   routeToProfile,
   sendUnfollowOne,
 } from "@/background/tab-router";
@@ -240,7 +244,7 @@ describe("routeToProfile", () => {
     expect(reads).toBe(3);
   });
 
-  it("gives up with missing-tab when readiness never arrives", async () => {
+  it("reports not-ready when the tab is still loading after the poll", async () => {
     install(createTabsMock([{ id: 5, url: "https://x.com/home", status: "loading" }]));
     tabs.api.get.mockImplementation(async () => ({
       id: 5,
@@ -251,8 +255,28 @@ describe("routeToProfile", () => {
 
     const route = await routeToProfile("alice", { wait: instantWait, attempts: 4 });
 
-    expect(route).toEqual({ ok: false, reason: "missing-tab" });
+    expect(route).toEqual({ ok: false, reason: "not-ready" });
     expect(tabs.api.get).toHaveBeenCalledTimes(4);
+  });
+
+  it("waits the growing ladder by default so a slow load is not a missing tab", async () => {
+    install(createTabsMock([{ id: 5, url: "https://x.com/home", status: "loading" }]));
+    const waited: number[] = [];
+    tabs.api.get.mockImplementation(async () => ({
+      id: 5,
+      url: "https://x.com/alice",
+      active: true,
+      status: "loading",
+    }));
+
+    const route = await routeToProfile("alice", {
+      wait: async (delayMs) => {
+        waited.push(delayMs);
+      },
+    });
+
+    expect(route).toEqual({ ok: false, reason: "not-ready" });
+    expect(waited).toEqual([...PROFILE_READY_DELAYS_MS]);
   });
 
   it("gives up with missing-tab when the tab navigated somewhere else", async () => {
@@ -267,6 +291,24 @@ describe("routeToProfile", () => {
     const route = await routeToProfile("alice", { wait: instantWait, attempts: 2 });
 
     expect(route).toEqual({ ok: false, reason: "missing-tab" });
+  });
+});
+
+describe("isBlockingXUrl", () => {
+  it("recognises login and challenge walls that will never become a profile", () => {
+    expect(isBlockingXUrl("https://x.com/i/flow/login")).toBe(true);
+    expect(isBlockingXUrl("https://twitter.com/login")).toBe(true);
+    expect(isBlockingXUrl("https://x.com/alice")).toBe(false);
+    expect(isBlockingXUrl("https://x.com/home")).toBe(false);
+  });
+});
+
+describe("resolveDelayLadder", () => {
+  it("uses the growing fallback unless a test pins a fixed poll", () => {
+    expect(resolveDelayLadder({}, PROFILE_READY_DELAYS_MS, 250)).toEqual([...PROFILE_READY_DELAYS_MS]);
+    expect(resolveDelayLadder({ attempts: 3, intervalMs: 10 }, PROFILE_READY_DELAYS_MS, 250)).toEqual([
+      10, 10, 10,
+    ]);
   });
 });
 
@@ -304,6 +346,23 @@ describe("sendUnfollowOne", () => {
     install(createTabsMock([{ id: 5, url: "https://x.com/alice" }]));
     tabs.breakDelivery();
 
-    await expect(sendUnfollowOne(5, target(), OWNER, INTERVAL)).resolves.toBe(false);
+    await expect(sendUnfollowOne(5, target(), OWNER, INTERVAL, { wait: instantWait })).resolves.toBe(
+      false,
+    );
+    expect(tabs.api.sendMessage).toHaveBeenCalledTimes(CONTENT_READY_DELAYS_MS.length + 1);
+  });
+
+  it("retries delivery on the growing ladder by default", async () => {
+    install(createTabsMock([{ id: 5, url: "https://x.com/alice" }]));
+    const waited: number[] = [];
+    tabs.breakDelivery();
+
+    await sendUnfollowOne(5, target(), OWNER, INTERVAL, {
+      wait: async (delayMs) => {
+        waited.push(delayMs);
+      },
+    });
+
+    expect(waited).toEqual([...CONTENT_READY_DELAYS_MS]);
   });
 });

@@ -65,6 +65,17 @@ export const MAX_AUDIT_ENTRIES = 200;
 /** A selection larger than this is malformed input, not a user decision. */
 export const MAX_SELECTED_IDS = 1_000;
 
+/**
+ * A profile that is still loading is retried this many ticks before the queue
+ * pauses. Each tick already waits the growing readiness ladder, so three misses
+ * means the page did not settle after about a minute of slow network — not a
+ * one-off jitter.
+ */
+export const MAX_LOAD_RETRIES = 3;
+
+/** Schedule gap after a not-ready tick; a due alarm fires immediately. */
+export const LOAD_RETRY_MS = 8_000;
+
 export interface QueuePlan {
   action: "execute" | "wait" | "pause" | "complete";
   nextAt: number | null;
@@ -225,6 +236,7 @@ export function startQueue(
         cooldownUntil: null,
         pauseReason: null,
         consecutiveFailures: 0,
+        loadRetries: 0,
         ownerUserId: account.userId,
       },
     },
@@ -711,10 +723,42 @@ async function applyPausePlan(state: ExtensionState, plan: QueuePlan): Promise<Q
   return plan;
 }
 
+/**
+ * The write tab is still there but the profile (or content script) has not
+ * settled. Retry on a short schedule; only a streak of misses pauses, and that
+ * pause is `page-not-ready` rather than a missing tab.
+ */
+async function deferForLoad(
+  state: ExtensionState,
+  item: UnfollowQueueItem,
+  now: number,
+): Promise<QueuePlan> {
+  const retries = state.unfollowQueue.loadRetries + 1;
+  if (retries >= MAX_LOAD_RETRIES) {
+    return await applyPausePlan(state, {
+      action: "pause",
+      nextAt: null,
+      reason: "page-not-ready",
+      target: item,
+    });
+  }
+
+  const nextAt = now + LOAD_RETRY_MS;
+  await persistIfChanged(state, (current) =>
+    current.unfollowQueue.nextAt === nextAt && current.unfollowQueue.loadRetries === retries
+      ? current
+      : withQueue(current, { nextAt, loadRetries: retries }),
+  );
+  await chrome.alarms.create(UNFOLLOW_ALARM_NAME, { when: nextAt });
+
+  return { action: "wait", nextAt, target: item };
+}
+
 async function executePlan(
   state: ExtensionState,
   plan: QueuePlan,
   routeOptions: RouteOptions,
+  now: number,
 ): Promise<QueuePlan> {
   const item = plan.target;
   const account = state.session.account;
@@ -741,12 +785,16 @@ async function executePlan(
 
   const route = await routeToProfile(target.handle, routeOptions);
   if (!route.ok) {
-    return await applyPausePlan(state, {
-      action: "pause",
-      nextAt: null,
-      reason: "missing-tab",
-      target: item,
-    });
+    if (route.reason === "missing-tab") {
+      return await applyPausePlan(state, {
+        action: "pause",
+        nextAt: null,
+        reason: "missing-tab",
+        target: item,
+      });
+    }
+
+    return await deferForLoad(state, item, now);
   }
 
   await updateState((current) =>
@@ -767,16 +815,28 @@ async function executePlan(
 
   const limits = clampSettings(state.settings);
   if (
-    await sendUnfollowOne(route.tabId, target, account, {
-      intervalMinSec: limits.intervalMinSec,
-      intervalMaxSec: limits.intervalMaxSec,
-    })
+    await sendUnfollowOne(
+      route.tabId,
+      target,
+      account,
+      {
+        intervalMinSec: limits.intervalMinSec,
+        intervalMaxSec: limits.intervalMaxSec,
+      },
+      { wait: routeOptions.wait },
+    )
   ) {
+    await persistIfChanged(state, (current) =>
+      current.unfollowQueue.loadRetries === 0
+        ? current
+        : withQueue(current, { loadRetries: 0 }),
+    );
+
     return plan;
   }
 
-  // Nothing was clicked, so the attempt is given back and the missing content
-  // context is reported instead of being counted against the target.
+  // Nothing was clicked: give the attempt back. The tab is still open, so this
+  // is a content-script settle miss — retry rather than pause as a missing tab.
   const rolledBack = await updateState((current) =>
     withQueue(current, {
       items: current.unfollowQueue.items.map((entry) =>
@@ -787,12 +847,7 @@ async function executePlan(
     }),
   );
 
-  return await applyPausePlan(rolledBack, {
-    action: "pause",
-    nextAt: null,
-    reason: "missing-tab",
-    target: item,
-  });
+  return await deferForLoad(rolledBack, item, now);
 }
 
 /**
@@ -813,7 +868,7 @@ export async function runQueueTick(
 
   switch (plan.action) {
     case "execute":
-      return await executePlan(state, plan, routeOptions);
+      return await executePlan(state, plan, routeOptions, now);
     case "wait":
       if (plan.nextAt !== null) {
         await armAlarm(state, plan.nextAt);

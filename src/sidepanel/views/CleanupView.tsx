@@ -325,6 +325,8 @@ function queuePauseCopy(reason: QueuePauseReason): string {
       return "不在允许时段内";
     case "missing-tab":
       return "缺少 x.com 标签页";
+    case "page-not-ready":
+      return "资料页加载超时，请保持 x.com 标签页打开后重试";
     case "auth-required":
       return "需要重新登录";
     case "account-mismatch":

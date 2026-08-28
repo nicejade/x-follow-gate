@@ -21,22 +21,48 @@ import type { AccountIdentity, FollowingUser } from "@/shared/types";
 
 const X_HOSTS = ["x.com", "twitter.com"] as const;
 
-/** Bounded readiness poll: 20 × 250 ms ≈ 5 s, then the tick gives up. */
-export const READINESS_ATTEMPTS = 20;
+/**
+ * Growing delays that wait for a profile navigation to settle.
+ *
+ * A fixed 5 s poll is shorter than a jittery TLS/HTML fetch, and X is an SPA:
+ * `tabs.status === "complete"` can land well before the URL and isolated world
+ * catch up. The ladder starts tight so a warm tab is not delayed, then stretches
+ * so a slow connection still settles before the tick gives up.
+ *
+ * Sum of waits: 26.75 s. Tests may override with `attempts` / `intervalMs`.
+ */
+export const PROFILE_READY_DELAYS_MS: readonly number[] = Object.freeze([
+  250, 500, 750, 1_250, 2_000, 3_000, 4_500, 6_500, 8_000,
+]);
+
+/**
+ * Growing delays between content-script delivery attempts. After a navigation the
+ * isolated world can be gone for a beat even once the tab reports `complete`.
+ * Sum of waits: 7.75 s.
+ */
+export const CONTENT_READY_DELAYS_MS: readonly number[] = Object.freeze([
+  250, 500, 1_000, 2_000, 4_000,
+]);
+
+/** Kept for tests that drive a fixed poll via `attempts` / `intervalMs`. */
+export const READINESS_ATTEMPTS = PROFILE_READY_DELAYS_MS.length;
 export const READINESS_INTERVAL_MS = 250;
 
-export type TabRoute = { ok: true; tabId: number } | { ok: false; reason: "missing-tab" };
+export type TabRouteReason = "missing-tab" | "not-ready";
+export type TabRoute = { ok: true; tabId: number } | { ok: false; reason: TabRouteReason };
 
 export interface RouteOptions {
   /** Injected so the readiness poll is deterministic under test. */
   wait?: (delayMs: number) => Promise<void>;
   attempts?: number;
   intervalMs?: number;
+  delaysMs?: readonly number[];
 }
 
 export interface SendUnfollowOptions {
   attempts?: number;
   retryDelayMs?: number;
+  delaysMs?: readonly number[];
   wait?: (delayMs: number) => Promise<void>;
 }
 
@@ -137,33 +163,74 @@ async function ensureWriteTab(handle: string): Promise<number | null> {
 }
 
 /**
+ * Builds the wait ladder. An explicit `attempts` / interval keeps tests on a
+ * fixed poll; production uses the growing fallback so jitter is absorbed.
+ */
+export function resolveDelayLadder(
+  options: { delaysMs?: readonly number[]; attempts?: number; intervalMs?: number },
+  fallback: readonly number[],
+  defaultIntervalMs: number,
+): number[] {
+  if (options.delaysMs !== undefined) {
+    return [...options.delaysMs];
+  }
+
+  if (options.attempts !== undefined || options.intervalMs !== undefined) {
+    const count = Math.max(1, options.attempts ?? fallback.length);
+    const interval = Math.max(0, options.intervalMs ?? defaultIntervalMs);
+
+    return Array.from({ length: count }, () => interval);
+  }
+
+  return [...fallback];
+}
+
+/** Login / challenge walls that will never become the target profile. */
+export function isBlockingXUrl(url: string | undefined): boolean {
+  const parsed = parseXUrl(url);
+  if (parsed === null) {
+    return false;
+  }
+
+  return /\/(login|i\/flow)\b/i.test(parsed.pathname);
+}
+
+/**
  * Waits until the tab is on the target profile and has finished loading.
  *
- * A tab that navigates elsewhere (an interstitial, a login flow) never becomes
- * ready, so the caller pauses instead of clicking on an unknown page.
+ * A tab that disappears is `missing-tab`. A tab that is still loading — or is
+ * on the wrong page because the SPA has not caught up — is `not-ready`, so the
+ * caller can retry instead of pausing the queue. A finished login wall is
+ * treated as missing context: waiting longer will not produce the profile.
  */
 async function waitForProfile(
   tabId: number,
   handle: string,
-  options: Required<Pick<RouteOptions, "wait" | "attempts" | "intervalMs">>,
-): Promise<boolean> {
-  for (let attempt = 0; attempt < options.attempts; attempt += 1) {
+  options: { wait: (delayMs: number) => Promise<void>; delaysMs: readonly number[] },
+): Promise<TabRoute> {
+  for (let attempt = 0; attempt < options.delaysMs.length; attempt += 1) {
     let tab: TabLike;
     try {
       tab = await chrome.tabs.get(tabId);
     } catch {
       // The user closed the tab mid-navigation.
-      return false;
+      return { ok: false, reason: "missing-tab" };
     }
 
     if (isProfileUrl(tab.url, handle) && tab.status === "complete") {
-      return true;
+      return { ok: true, tabId };
     }
 
-    await options.wait(options.intervalMs);
+    // Skip the first reading: `tabs.update` has just been issued, so a leftover
+    // login URL can still be the complete document for one tick.
+    if (attempt > 0 && tab.status === "complete" && isBlockingXUrl(tab.url)) {
+      return { ok: false, reason: "missing-tab" };
+    }
+
+    await options.wait(options.delaysMs[attempt] ?? 0);
   }
 
-  return false;
+  return { ok: false, reason: "not-ready" };
 }
 
 /**
@@ -176,10 +243,10 @@ export async function routeToProfile(
   handle: string,
   options: RouteOptions = {},
 ): Promise<TabRoute> {
+  const delaysMs = resolveDelayLadder(options, PROFILE_READY_DELAYS_MS, READINESS_INTERVAL_MS);
   const poll = {
     wait: options.wait ?? defaultWait,
-    attempts: options.attempts ?? READINESS_ATTEMPTS,
-    intervalMs: options.intervalMs ?? READINESS_INTERVAL_MS,
+    delaysMs,
   };
 
   const tabId = await ensureWriteTab(handle);
@@ -187,9 +254,7 @@ export async function routeToProfile(
     return { ok: false, reason: "missing-tab" };
   }
 
-  return (await waitForProfile(tabId, handle, poll))
-    ? { ok: true, tabId }
-    : { ok: false, reason: "missing-tab" };
+  return await waitForProfile(tabId, handle, poll);
 }
 
 function defaultWait(delayMs: number): Promise<void> {
@@ -201,8 +266,8 @@ function defaultWait(delayMs: number): Promise<void> {
 /**
  * Issues the one command that may unfollow the target.
  *
- * A rejected send means the content script is not listening in that tab, which
- * the caller treats as a missing context rather than a failed unfollow.
+ * A rejected send means the content script is not listening in that tab yet.
+ * The caller retries the tick rather than treating it as a missing tab.
  */
 export async function sendUnfollowOne(
   tabId: number,
@@ -218,11 +283,17 @@ export async function sendUnfollowOne(
     intervalMinSec: interval.intervalMinSec,
     intervalMaxSec: interval.intervalMaxSec,
   };
-  const attempts = options.attempts ?? 4;
-  const retryDelayMs = options.retryDelayMs ?? 500;
   const wait = options.wait ?? defaultWait;
+  const delaysMs =
+    options.delaysMs ??
+    (options.attempts !== undefined || options.retryDelayMs !== undefined
+      ? Array.from(
+          { length: Math.max(0, (options.attempts ?? 4) - 1) },
+          () => options.retryDelayMs ?? 500,
+        )
+      : CONTENT_READY_DELAYS_MS);
 
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
+  for (let attempt = 0; attempt <= delaysMs.length; attempt += 1) {
     try {
       const response: unknown = await chrome.tabs.sendMessage(tabId, message);
       if (isAccepted(response)) {
@@ -232,8 +303,9 @@ export async function sendUnfollowOne(
       // The content script is not listening yet, or the document was unloaded.
     }
 
-    if (attempt < attempts - 1) {
-      await wait(retryDelayMs);
+    const delayMs = delaysMs[attempt];
+    if (delayMs !== undefined) {
+      await wait(delayMs);
     }
   }
 
