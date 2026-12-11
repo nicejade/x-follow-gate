@@ -1,10 +1,11 @@
 /**
- * One unfollow, performed the way a person would: two clicks on the visible
+ * One unfollow, performed the way a person would: clicks on the visible
  * profile UI, never a friendship/GraphQL call.
  *
  * The driver is fail-closed. Any ambiguity — the wrong profile, the wrong
  * account, a missing control, a challenge sheet, a timeout — returns a typed
- * failure and does not guess. At most two clicks are issued per attempt.
+ * failure and does not guess. At most three clicks are issued per attempt
+ * (icon/menu trigger → menu item, when X opens one → confirm).
  */
 
 import { detectAccount } from "@/content/auth-detector";
@@ -23,13 +24,16 @@ const FOLLOWING_TEST_IDS = ["unfollow", "unFollowButton"] as const;
 const FOLLOW_TEST_IDS = ["follow", "followButton"] as const;
 const DIALOG_SELECTOR =
   '[data-testid="confirmationSheetDialog"], [role="alertdialog"], [role="dialog"]';
+const MENU_SELECTOR = '[role="menu"], [data-testid="Dropdown"]';
 const CONFIRM_TEST_ID = "confirmationSheetConfirm";
 
 // English alternatives keep `\b` so "follow" does not match "Following".
 // CJK alternatives must not use `\b`: JS word boundaries only see ASCII `\w`.
-const FOLLOWING_NAME = /^(following\b|正在关注)/i;
+// `Unfollow` / `取消关注` / `取消订阅` are the icon-only / hover labels X now
+// puts on the following-state control (aria-label="Unfollow @handle").
+const FOLLOWING_NAME = /^(following\b|unfollow\b|unsubscribe\b|正在关注|取消关注|取消订阅)/i;
 const FOLLOW_NAME = /^(follow\b|关注)/i;
-const UNFOLLOW_NAME = /^(unfollow\b|取消关注)/i;
+const UNFOLLOW_NAME = /^(unfollow\b|unsubscribe\b|取消关注|取消订阅)/i;
 // Challenge copy must stay specific: a bare「验证」matches ordinary Chinese UI
 // (email verified, etc.) and would false-trip the circuit breaker.
 const CHALLENGE_TEXT =
@@ -98,7 +102,7 @@ export async function unfollowOne(
     return outcome(base, "target-mismatch");
   }
 
-  if (findFollowControl(env.document) !== null && findFollowingControl(env.document) === null) {
+  if (isAlreadyUnfollowed(env.document)) {
     return outcome(base, "already-unfollowed", true);
   }
 
@@ -109,25 +113,18 @@ export async function unfollowOne(
 
   env.click(following);
 
-  const dialogReady = await env.waitFor(
-    () =>
-      inspectBlockingState(env) !== null ||
-      findConfirmControl(env.document) !== null ||
-      (findFollowControl(env.document) !== null && findFollowingControl(env.document) === null),
-    env.timeoutMs ?? UNFOLLOW_WAIT_MS,
-  );
-
-  const afterClick = inspectBlockingState(env);
-  if (afterClick !== null) {
-    return outcome(base, afterClick);
+  const afterTrigger = await settlePrompt(env, base, true);
+  if (afterTrigger !== null) {
+    return afterTrigger;
   }
 
-  if (!dialogReady) {
-    return outcome(base, "confirmation-missing");
-  }
-
-  if (findFollowControl(env.document) !== null && findFollowingControl(env.document) === null) {
-    return outcome(base, "already-unfollowed", true);
+  const menuItem = findMenuUnfollowItem(env.document);
+  if (menuItem !== null && findConfirmControl(env.document) === null) {
+    env.click(menuItem);
+    const afterMenu = await settlePrompt(env, base, false);
+    if (afterMenu !== null) {
+      return afterMenu;
+    }
   }
 
   if (options.interval !== undefined) {
@@ -146,9 +143,7 @@ export async function unfollowOne(
   env.click(confirmAfterDwell);
 
   const verified = await env.waitFor(
-    () =>
-      inspectBlockingState(env) !== null ||
-      (findFollowControl(env.document) !== null && findFollowingControl(env.document) === null),
+    () => inspectBlockingState(env) !== null || isAlreadyUnfollowed(env.document),
     env.timeoutMs ?? UNFOLLOW_WAIT_MS,
   );
 
@@ -214,6 +209,45 @@ function findFollowControl(documentRef: Document): Element | null {
   );
 }
 
+function isAlreadyUnfollowed(documentRef: Document): boolean {
+  return findFollowControl(documentRef) !== null && findFollowingControl(documentRef) === null;
+}
+
+function promptReady(env: UnfollowEnvironment, includeMenu: boolean): boolean {
+  return (
+    inspectBlockingState(env) !== null ||
+    findConfirmControl(env.document) !== null ||
+    (includeMenu && findMenuUnfollowItem(env.document) !== null) ||
+    isAlreadyUnfollowed(env.document)
+  );
+}
+
+async function settlePrompt(
+  env: UnfollowEnvironment,
+  base: { userId: string; handle: string },
+  includeMenu: boolean,
+): Promise<UnfollowResult | null> {
+  const ready = await env.waitFor(
+    () => promptReady(env, includeMenu),
+    env.timeoutMs ?? UNFOLLOW_WAIT_MS,
+  );
+
+  const blocked = inspectBlockingState(env);
+  if (blocked !== null) {
+    return outcome(base, blocked);
+  }
+
+  if (!ready) {
+    return outcome(base, "confirmation-missing");
+  }
+
+  if (isAlreadyUnfollowed(env.document)) {
+    return outcome(base, "already-unfollowed", true);
+  }
+
+  return null;
+}
+
 function findConfirmControl(documentRef: Document): Element | null {
   const dialog = documentRef.querySelector(DIALOG_SELECTOR);
   if (dialog === null) {
@@ -225,9 +259,21 @@ function findConfirmControl(documentRef: Document): Element | null {
     return byTestId;
   }
 
-  for (const button of dialog.querySelectorAll("button")) {
+  for (const button of dialog.querySelectorAll("button, [role='button']")) {
     if (UNFOLLOW_NAME.test(accessibleName(button))) {
       return button;
+    }
+  }
+
+  return null;
+}
+
+function findMenuUnfollowItem(documentRef: Document): Element | null {
+  for (const menu of documentRef.querySelectorAll(MENU_SELECTOR)) {
+    for (const item of menu.querySelectorAll('[role="menuitem"], button, [role="button"]')) {
+      if (UNFOLLOW_NAME.test(accessibleName(item))) {
+        return item;
+      }
     }
   }
 
@@ -237,7 +283,7 @@ function findConfirmControl(documentRef: Document): Element | null {
 function findButtonByTestIds(documentRef: Document, testIds: readonly string[]): Element | null {
   for (const testId of testIds) {
     const match = documentRef.querySelector(`button[data-testid="${testId}"]`);
-    if (match !== null && !isInsideDialog(match)) {
+    if (match !== null && !isInsideDialog(match) && !isInsideMenu(match)) {
       return match;
     }
   }
@@ -247,7 +293,7 @@ function findButtonByTestIds(documentRef: Document, testIds: readonly string[]):
 
 function findButtonByName(documentRef: Document, pattern: RegExp): Element | null {
   for (const button of documentRef.querySelectorAll("button")) {
-    if (isInsideDialog(button)) {
+    if (isInsideDialog(button) || isInsideMenu(button)) {
       continue;
     }
 
@@ -262,6 +308,10 @@ function findButtonByName(documentRef: Document, pattern: RegExp): Element | nul
 
 function isInsideDialog(element: Element): boolean {
   return element.closest(DIALOG_SELECTOR) !== null;
+}
+
+function isInsideMenu(element: Element): boolean {
+  return element.closest(MENU_SELECTOR) !== null;
 }
 
 function accessibleName(element: Element): string {

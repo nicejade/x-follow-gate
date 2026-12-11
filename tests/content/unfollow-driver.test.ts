@@ -175,6 +175,136 @@ describe("unfollowOne", () => {
     expect(runtime.clicks).toHaveLength(2);
   });
 
+  it("treats an icon-only Unfollow @handle control as the following-state button", async () => {
+    const runtime = env({
+      html: `<button aria-label="Unfollow @alice" aria-haspopup="menu" type="button">
+               <svg viewBox="0 0 24 24" aria-hidden="true"></svg>
+               <span></span>
+             </button>`,
+    });
+    runtime.document.querySelector("button")?.addEventListener("click", () => {
+      runtime.document.body.insertAdjacentHTML(
+        "beforeend",
+        `<div data-testid="confirmationSheetDialog" role="dialog">
+           <button data-testid="confirmationSheetConfirm">Unfollow</button>
+         </div>`,
+      );
+    });
+    runtime.waitFor = async (predicate) => {
+      if (runtime.clicks.length === 1) {
+        runtime.document
+          .querySelector('[data-testid="confirmationSheetConfirm"]')
+          ?.addEventListener("click", () => {
+            runtime.document.querySelector("button[aria-label='Unfollow @alice']")?.remove();
+            runtime.document.querySelector('[data-testid="confirmationSheetDialog"]')?.remove();
+            runtime.document.body.insertAdjacentHTML(
+              "beforeend",
+              `<button data-testid="follow" aria-label="Follow @alice">Follow</button>`,
+            );
+          });
+      }
+      return predicate();
+    };
+
+    await expect(unfollowOne(TARGET, runtime, OWNER)).resolves.toMatchObject({
+      code: "success",
+      ok: true,
+    });
+    expect(runtime.clicks).toHaveLength(2);
+  });
+
+  it("opens the following menu then confirms Unfollow for subscribed-style profiles", async () => {
+    const runtime = env({
+      html: `<button aria-label="Unfollow @alice" aria-haspopup="menu" type="button">
+               <svg viewBox="0 0 24 24" aria-hidden="true"></svg>
+               <span></span>
+             </button>`,
+    });
+    runtime.document.querySelector("button")?.addEventListener("click", () => {
+      runtime.document.body.insertAdjacentHTML(
+        "beforeend",
+        `<div role="menu">
+           <div role="menuitem">Unfollow @alice</div>
+         </div>`,
+      );
+    });
+    runtime.waitFor = async (predicate) => {
+      if (runtime.clicks.length === 1) {
+        runtime.document.querySelector('[role="menuitem"]')?.addEventListener("click", () => {
+          runtime.document.querySelector('[role="menu"]')?.remove();
+          runtime.document.body.insertAdjacentHTML(
+            "beforeend",
+            `<div data-testid="confirmationSheetDialog" role="dialog">
+               <button data-testid="confirmationSheetConfirm">Unfollow</button>
+             </div>`,
+          );
+        });
+      }
+      if (runtime.clicks.length === 2) {
+        runtime.document
+          .querySelector('[data-testid="confirmationSheetConfirm"]')
+          ?.addEventListener("click", () => {
+            runtime.document.querySelector("button[aria-label='Unfollow @alice']")?.remove();
+            runtime.document.querySelector('[data-testid="confirmationSheetDialog"]')?.remove();
+            runtime.document.body.insertAdjacentHTML(
+              "beforeend",
+              `<button data-testid="follow" aria-label="Follow @alice">Follow</button>`,
+            );
+          });
+      }
+      return predicate();
+    };
+
+    await expect(unfollowOne(TARGET, runtime, OWNER)).resolves.toMatchObject({
+      code: "success",
+      ok: true,
+    });
+    expect(runtime.clicks).toHaveLength(3);
+  });
+
+  it("confirms 取消订阅 from the following menu", async () => {
+    const runtime = env({
+      html: `<button aria-label="取消订阅 @alice" aria-haspopup="menu" type="button"></button>`,
+    });
+    runtime.document.querySelector("button")?.addEventListener("click", () => {
+      runtime.document.body.insertAdjacentHTML(
+        "beforeend",
+        `<div role="menu"><div role="menuitem">取消订阅 @alice</div></div>`,
+      );
+    });
+    runtime.waitFor = async (predicate) => {
+      if (runtime.clicks.length === 1) {
+        runtime.document.querySelector('[role="menuitem"]')?.addEventListener("click", () => {
+          runtime.document.querySelector('[role="menu"]')?.remove();
+          runtime.document.body.insertAdjacentHTML(
+            "beforeend",
+            `<div role="dialog"><button>取消订阅</button></div>`,
+          );
+        });
+      }
+      if (runtime.clicks.length === 2) {
+        const confirm = [...runtime.document.querySelectorAll("div[role='dialog'] button")].find(
+          (button) => button.textContent?.trim() === "取消订阅",
+        );
+        confirm?.addEventListener("click", () => {
+          runtime.document.querySelector("button[aria-label='取消订阅 @alice']")?.remove();
+          runtime.document.querySelector("div[role='dialog']")?.remove();
+          runtime.document.body.insertAdjacentHTML(
+            "beforeend",
+            `<button aria-label="关注 @alice">关注</button>`,
+          );
+        });
+      }
+      return predicate();
+    };
+
+    await expect(unfollowOne(TARGET, runtime, OWNER)).resolves.toMatchObject({
+      code: "success",
+      ok: true,
+    });
+    expect(runtime.clicks).toHaveLength(3);
+  });
+
   it("falls back to the accessible name when data-testid is absent", async () => {
     const runtime = env({
       html: `<button aria-label="Following @alice">Following</button>`,
