@@ -541,6 +541,7 @@ describe("Side Panel", () => {
 
     expect(screen.getByText(/每小时 5，每天 20，每会话 10/)).toBeInTheDocument();
     expect(screen.getByText(/取关间隔在下方单独设置，与档位无关/)).toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "每小时" })).not.toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "最小间隔（秒）" })).toHaveValue(3);
     expect(screen.getByRole("spinbutton", { name: "最大间隔（秒）" })).toHaveValue(12);
 
@@ -549,9 +550,72 @@ describe("Side Panel", () => {
     expect(screen.getByRole("spinbutton", { name: "最小间隔（秒）" })).toHaveValue(3);
 
     fireEvent.click(screen.getByRole("radio", { name: "自定义" }));
-    expect(
-      screen.getByText(/每小时 ≤12，每天 ≤40，每会话 ≤20/),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "每小时" })).toHaveValue(5);
+    expect(screen.getByRole("spinbutton", { name: "每天" })).toHaveValue(20);
+    expect(screen.getByRole("spinbutton", { name: "每会话" })).toHaveValue(10);
+    expect(screen.getByText(/每小时 1–12，每天 1–40，每会话 1–20/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "安全（默认）" }));
+    expect(screen.queryByRole("spinbutton", { name: "每小时" })).not.toBeInTheDocument();
+  });
+
+  it("saves custom hourly, daily, and session caps through SETTINGS_UPDATE", async () => {
+    installChrome(signedInState());
+    await renderReadyApp();
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    fireEvent.click(screen.getByRole("radio", { name: "自定义" }));
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "每小时" }), {
+      target: { value: "7" },
+    });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "每天" }), {
+      target: { value: "25" },
+    });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "每会话" }), {
+      target: { value: "12" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+
+    expect(messages).toContainEqual({
+      type: "SETTINGS_UPDATE",
+      settings: expect.objectContaining({
+        preset: "custom",
+        hourlyCap: 7,
+        dailyCap: 25,
+        sessionCap: 12,
+      }),
+    });
+  });
+
+  it("clamps custom caps to hard safety limits on save", async () => {
+    installChrome(signedInState());
+    await renderReadyApp();
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    fireEvent.click(screen.getByRole("radio", { name: "自定义" }));
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "每小时" }), {
+      target: { value: "99" },
+    });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "每天" }), {
+      target: { value: "99" },
+    });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "每会话" }), {
+      target: { value: "99" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+
+    expect(messages).toContainEqual({
+      type: "SETTINGS_UPDATE",
+      settings: expect.objectContaining({
+        preset: "custom",
+        hourlyCap: 12,
+        dailyCap: 40,
+        sessionCap: 20,
+      }),
+    });
+    expect(screen.getByRole("spinbutton", { name: "每小时" })).toHaveValue(12);
+    expect(screen.getByRole("spinbutton", { name: "每天" })).toHaveValue(40);
+    expect(screen.getByRole("spinbutton", { name: "每会话" })).toHaveValue(20);
   });
 
   it("saves interval on any preset through SETTINGS_UPDATE with a hard floor of 2", async () => {

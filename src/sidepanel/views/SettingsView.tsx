@@ -30,13 +30,49 @@ const SCAN_STRATEGY_OPTIONS: Array<{
   },
 ];
 
-function presetPolicyCopy(preset: SafetyPreset): string {
-  if (preset === "custom") {
-    return `每小时 ≤${HARD_LIMITS.maxHourlyCap}，每天 ≤${HARD_LIMITS.maxDailyCap}，每会话 ≤${HARD_LIMITS.maxSessionCap}。取关间隔在下方单独设置（不低于 ${HARD_LIMITS.minIntervalSec} 秒）。`;
-  }
-
+function presetPolicyCopy(preset: Exclude<SafetyPreset, "custom">): string {
   const limits = PRESET_LIMITS[preset];
   return `每小时 ${limits.hourlyCap}，每天 ${limits.dailyCap}，每会话 ${limits.sessionCap}。取关间隔在下方单独设置，与档位无关。`;
+}
+
+const CUSTOM_CAP_FIELDS = [
+  { key: "hourlyCap", label: "每小时", max: HARD_LIMITS.maxHourlyCap },
+  { key: "dailyCap", label: "每天", max: HARD_LIMITS.maxDailyCap },
+  { key: "sessionCap", label: "每会话", max: HARD_LIMITS.maxSessionCap },
+] as const;
+
+function CapFields({
+  draft,
+  setDraft,
+}: {
+  draft: Settings;
+  setDraft: Dispatch<SetStateAction<Settings>>;
+}) {
+  return (
+    <div className="grid grid-cols-3 gap-2.5">
+      {CUSTOM_CAP_FIELDS.map(({ key, label, max }) => (
+        <label key={key} className="block text-sm">
+          <span id={`${key}-label`} className="mb-1.5 block font-medium">
+            {label}
+          </span>
+          <input
+            type="number"
+            aria-labelledby={`${key}-label`}
+            min={1}
+            max={max}
+            value={Number.isFinite(draft[key]) ? draft[key] : ""}
+            onChange={(event) =>
+              setDraft((current) => ({
+                ...current,
+                [key]: event.target.value === "" ? Number.NaN : Number(event.target.value),
+              }))
+            }
+            className="min-h-11 w-full rounded-[var(--radius-panel)] border border-border bg-surface px-3 text-sm"
+          />
+        </label>
+      ))}
+    </div>
+  );
 }
 
 function IntervalFields({
@@ -121,9 +157,16 @@ export function SettingsView({ state, send }: SettingsViewProps) {
               </label>
             ))}
           </div>
-          <p className="mt-2 text-xs leading-relaxed text-muted">
-            {presetPolicyCopy(draft.preset)}
-          </p>
+          {draft.preset === "custom" ? (
+            <div className="mt-3 space-y-1.5">
+              <CapFields draft={draft} setDraft={setDraft} />
+              <p className="text-xs leading-relaxed text-muted">{`每小时 1–${HARD_LIMITS.maxHourlyCap}，每天 1–${HARD_LIMITS.maxDailyCap}，每会话 1–${HARD_LIMITS.maxSessionCap}。低于 1 会按 1 保存，超出硬上限会在保存时截断。`}</p>
+            </div>
+          ) : (
+            <p className="mt-2 text-xs leading-relaxed text-muted">
+              {presetPolicyCopy(draft.preset)}
+            </p>
+          )}
         </div>
 
         <div className="space-y-1.5">
