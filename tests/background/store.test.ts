@@ -121,9 +121,9 @@ describe("loadState", () => {
     const { settings } = await loadState();
 
     expect(settings.intervalMinSec).toBe(HARD_LIMITS.minIntervalSec);
-    expect(settings.hourlyCap).toBe(HARD_LIMITS.maxHourlyCap);
-    expect(settings.dailyCap).toBe(HARD_LIMITS.maxDailyCap);
-    expect(settings.sessionCap).toBe(HARD_LIMITS.maxSessionCap);
+    expect(settings.hourlyCap).toBe(99);
+    expect(settings.dailyCap).toBe(99);
+    expect(settings.sessionCap).toBe(99);
   });
 
   it("hydrates legacy settings without syncTargetCount", async () => {
@@ -243,7 +243,7 @@ describe("replaceState", () => {
   it("never persists settings that bypass the safety floors", async () => {
     await replaceState({ ...createDefaultState(), settings: unsafeSettings() });
 
-    expect(storage.persisted()?.settings.hourlyCap).toBe(HARD_LIMITS.maxHourlyCap);
+    expect(storage.persisted()?.settings.hourlyCap).toBe(99);
     expect(storage.persisted()?.settings.intervalMinSec).toBe(HARD_LIMITS.minIntervalSec);
   });
 });
@@ -259,8 +259,8 @@ describe("updateState", () => {
   it("clamps settings written through a mutator", async () => {
     const next = await updateState((state) => ({ ...state, settings: unsafeSettings() }));
 
-    expect(next.settings.hourlyCap).toBe(HARD_LIMITS.maxHourlyCap);
-    expect(storage.persisted()?.settings.sessionCap).toBe(HARD_LIMITS.maxSessionCap);
+    expect(next.settings.hourlyCap).toBe(99);
+    expect(storage.persisted()?.settings.sessionCap).toBe(99);
   });
 
   it("serializes overlapping updates so neither mutation is lost", async () => {

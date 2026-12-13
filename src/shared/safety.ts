@@ -1,8 +1,9 @@
 /**
  * Safety presets, hard limits, and quota decisions.
  *
- * These values are the last line of defence against X anti-automation
- * enforcement: the UI may only tighten them, never loosen them.
+ * Safe / Balanced lock their quota caps. Custom honors the user's caps
+ * (minimum 1 so the queue cannot freeze). The unfollow interval always
+ * has a hard floor, independent of preset.
  */
 
 import { DEFAULT_SCAN_STRATEGIES } from "./defaults";
@@ -24,12 +25,9 @@ export const DAY_MS = 24 * HOUR_MS;
 /** Fixed P0 circuit-breaker cooldown after 401/403/429 or three failures. */
 export const COOLDOWN_MS = 60 * MINUTE_MS;
 
-/** Absolute limits; custom settings can never cross them. */
+/** Interval floor and sync-target bounds. Custom quota caps are not ceiling-clamped. */
 export const HARD_LIMITS = {
   minIntervalSec: 2,
-  maxHourlyCap: 12,
-  maxDailyCap: 40,
-  maxSessionCap: 20,
   minSyncTargetCount: 100,
   maxSyncTargetCount: 5_000,
 } as const;
@@ -132,9 +130,10 @@ export function clampScanStrategies(value: Partial<ScanStrategies> | undefined):
 }
 
 /**
- * Applies presets and hard limits. Safe and Balanced lock their hourly / daily /
- * session caps; the unfollow interval is always taken from the user values and
- * only clamped to the hard floor (independent of preset).
+ * Applies presets and floors. Safe and Balanced lock their hourly / daily /
+ * session caps; custom keeps the user's caps at a minimum of 1. The unfollow
+ * interval is always taken from the user values and only clamped to the hard
+ * floor (independent of preset).
  */
 export function clampSettings(settings: Settings): Settings {
   const preset = normalizePreset(settings.preset);
@@ -174,9 +173,9 @@ export function clampSettings(settings: Settings): Settings {
     intervalMinSec,
     intervalMaxSec,
     // A cap of zero would silently freeze the queue, so one action stays allowed.
-    hourlyCap: clampInt(settings.hourlyCap, 1, HARD_LIMITS.maxHourlyCap),
-    dailyCap: clampInt(settings.dailyCap, 1, HARD_LIMITS.maxDailyCap),
-    sessionCap: clampInt(settings.sessionCap, 1, HARD_LIMITS.maxSessionCap),
+    hourlyCap: Math.max(1, toInt(settings.hourlyCap, 1)),
+    dailyCap: Math.max(1, toInt(settings.dailyCap, 1)),
+    sessionCap: Math.max(1, toInt(settings.sessionCap, 1)),
     syncTargetCount,
     activeHours,
     scanStrategies,
@@ -304,7 +303,8 @@ export function pickProfileDwellMs(
  * Decides whether the queue may perform an unfollow right now.
  *
  * The supplied settings are re-clamped here, so a caller that skips
- * `clampSettings` can never authorize more than the P0 hard limits.
+ * `clampSettings` still gets preset locks, the interval floor, and a
+ * minimum cap of 1.
  *
  * Checks run from hardest to softest block so the surfaced reason is the one
  * the user has to act on. Item availability is owned by the queue state

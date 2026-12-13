@@ -36,9 +36,9 @@ function presetPolicyCopy(preset: Exclude<SafetyPreset, "custom">): string {
 }
 
 const CUSTOM_CAP_FIELDS = [
-  { key: "hourlyCap", label: "每小时", max: HARD_LIMITS.maxHourlyCap },
-  { key: "dailyCap", label: "每天", max: HARD_LIMITS.maxDailyCap },
-  { key: "sessionCap", label: "每会话", max: HARD_LIMITS.maxSessionCap },
+  { key: "hourlyCap", label: "每小时" },
+  { key: "dailyCap", label: "每天" },
+  { key: "sessionCap", label: "每会话" },
 ] as const;
 
 function CapFields({
@@ -50,7 +50,7 @@ function CapFields({
 }) {
   return (
     <div className="grid grid-cols-3 gap-2.5">
-      {CUSTOM_CAP_FIELDS.map(({ key, label, max }) => (
+      {CUSTOM_CAP_FIELDS.map(({ key, label }) => (
         <label key={key} className="block text-sm">
           <span id={`${key}-label`} className="mb-1.5 block font-medium">
             {label}
@@ -59,7 +59,6 @@ function CapFields({
             type="number"
             aria-labelledby={`${key}-label`}
             min={1}
-            max={max}
             value={Number.isFinite(draft[key]) ? draft[key] : ""}
             onChange={(event) =>
               setDraft((current) => ({
@@ -160,7 +159,9 @@ export function SettingsView({ state, send }: SettingsViewProps) {
           {draft.preset === "custom" ? (
             <div className="mt-3 space-y-1.5">
               <CapFields draft={draft} setDraft={setDraft} />
-              <p className="text-xs leading-relaxed text-muted">{`每小时 1–${HARD_LIMITS.maxHourlyCap}，每天 1–${HARD_LIMITS.maxDailyCap}，每会话 1–${HARD_LIMITS.maxSessionCap}。低于 1 会按 1 保存，超出硬上限会在保存时截断。`}</p>
+              <p className="text-xs leading-relaxed text-muted">
+                可自由设置。低于 1 会按 1 保存。设置过高可能触发 X 限流。
+              </p>
             </div>
           ) : (
             <p className="mt-2 text-xs leading-relaxed text-muted">

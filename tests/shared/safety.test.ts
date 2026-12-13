@@ -57,9 +57,6 @@ describe("hard safety constants", () => {
   it("exposes the P0 floors and ceilings", () => {
     expect(HARD_LIMITS).toEqual({
       minIntervalSec: 2,
-      maxHourlyCap: 12,
-      maxDailyCap: 40,
-      maxSessionCap: 20,
       minSyncTargetCount: 100,
       maxSyncTargetCount: 5_000,
     });
@@ -71,7 +68,7 @@ describe("hard safety constants", () => {
 });
 
 describe("clampSettings", () => {
-  it("clamps custom settings to hard safety limits", () => {
+  it("clamps the interval floor and keeps custom caps", () => {
     const result = clampSettings({
       preset: "custom",
       intervalMinSec: 1,
@@ -87,9 +84,9 @@ describe("clampSettings", () => {
     expect(result).toMatchObject({
       intervalMinSec: 2,
       intervalMaxSec: 20,
-      hourlyCap: 12,
-      dailyCap: 40,
-      sessionCap: 20,
+      hourlyCap: 99,
+      dailyCap: 99,
+      sessionCap: 99,
     });
   });
 
@@ -531,9 +528,9 @@ describe("canRunNext", () => {
     expect(decision.retryAt).toBe(new Date(2026, 7, 18, 9, 0, 0, 0).getTime());
   });
 
-  it("enforces the hourly hard ceiling even when the caller passes unclamped settings", () => {
+  it("honors custom caps above the Balanced preset", () => {
     const actionTimestamps = Array.from(
-      { length: HARD_LIMITS.maxHourlyCap },
+      { length: 20 },
       (_, index) => now - (index + 1) * MINUTE_MS,
     );
 
@@ -543,38 +540,7 @@ describe("canRunNext", () => {
       settings({ hourlyCap: 99, dailyCap: 99, sessionCap: 99 }),
     );
 
-    expect(decision).toMatchObject({ allowed: false, reason: "hourly-cap" });
-  });
-
-  it("enforces the daily hard ceiling even when the caller passes unclamped settings", () => {
-    const actionTimestamps = Array.from(
-      { length: HARD_LIMITS.maxDailyCap },
-      (_, index) => now - (index + 1) * 30 * MINUTE_MS,
-    );
-
-    const decision = canRunNext(
-      queue({ sessionStartedAt: now, actionTimestamps }),
-      now,
-      settings({ hourlyCap: 99, dailyCap: 99, sessionCap: 99 }),
-    );
-
-    expect(decision).toMatchObject({ allowed: false, reason: "daily-cap" });
-  });
-
-  it("enforces the session hard ceiling even when the caller passes unclamped settings", () => {
-    const sessionStartedAt = now - 10 * MINUTE_MS;
-    const actionTimestamps = Array.from(
-      { length: HARD_LIMITS.maxSessionCap },
-      (_, index) => sessionStartedAt + index,
-    );
-
-    const decision = canRunNext(
-      queue({ sessionStartedAt, actionTimestamps }),
-      now,
-      settings({ hourlyCap: 99, dailyCap: 99, sessionCap: 99 }),
-    );
-
-    expect(decision).toMatchObject({ allowed: false, reason: "session-cap" });
+    expect(decision.allowed).toBe(true);
   });
 
   it("treats broken active hours as an open window", () => {
